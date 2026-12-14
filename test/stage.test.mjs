@@ -119,6 +119,36 @@ test("a swap that fails part way puts the old cases back and keeps the new recor
   } finally { fs.renameSync = real; done(t); }
 });
 
+test("when the rename to .kept-* fails too, the error still says why the swap failed and where the recording is", async () => {
+  const t = tempCases({ "a.json.gz": "old a", "b.json.gz": "old b" });
+  const real = fs.renameSync;
+  let intoCases = 0;
+  fs.renameSync = (from, to) => {
+    if (path.dirname(to) === t.cd && path.basename(to).startsWith(".kept-")) throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" });
+    if (path.dirname(to) === t.cd && ++intoCases === 2) throw Object.assign(new Error("EBUSY: file is locked"), { code: "EBUSY" });
+    return real(from, to);
+  };
+  try {
+    let err;
+    await assert.rejects(
+      stageCases(t.cd, async (write) => { write("a.json", "new a"); write("b.json", "new b"); }),
+      (e) => { err = e; return true; },
+    );
+    fs.renameSync = real;
+    assert.ok(err.message.startsWith("EBUSY: file is locked"), err.message);
+    assert.match(err.message, /old cases are back in place/);
+    assert.match(err.message, /EPERM: operation not permitted, rename/);
+    assert.equal(err.cause.code, "EBUSY");
+    const stages = t.list().filter((f) => f.startsWith(".record-"));
+    assert.equal(stages.length, 1);
+    assert.ok(err.message.includes(path.join(t.cd, stages[0])), err.message);
+    assert.deepEqual(t.list().filter((f) => f.startsWith(".kept-")), []);
+    assert.equal(fs.readFileSync(path.join(t.cd, stages[0], "a.json"), "utf8"), "new a");
+    assert.equal(fs.readFileSync(path.join(t.cd, stages[0], "b.json"), "utf8"), "new b");
+    assert.deepEqual(t.list().filter((f) => !f.startsWith(".")), ["a.json.gz", "b.json.gz"]);
+  } finally { fs.renameSync = real; done(t); }
+});
+
 test(".gitignore ignores both .record-* and .kept-* under games/*/cases/", (t) => {
   const probe = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: repoRoot, encoding: "utf8" });
   if (probe.error || probe.status !== 0 || probe.stdout.trim() !== "true") {
